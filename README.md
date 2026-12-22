@@ -19,6 +19,7 @@ Integration with SMSLink offers the ability to perform the following actions:
 * [Requirements](#requirements)
 * [Installation](#installation)
 * [Usage](#usage)
+  * [Use the facade](#use-the-facade)
   * [Alter the default credentials after initialization](#alter-the-default-credentials-after-initialization)
   * [Send a single SMS message](#send-a-single-sms-message)
   * [Send messages in bulk](#send-messages-in-bulk)
@@ -26,7 +27,8 @@ Integration with SMSLink offers the ability to perform the following actions:
   * [Check the current balance](#check-the-current-balance)
   * [Errors](#errors)
   * [Get the delivery report](#get-the-delivery-report)
-* [Testing](#testing)
+* [Test your application](#test-your-application)
+* [Run the tests of the package](#run-the-tests-of-the-package)
 * [Uninstallation](#uninstallation)
 * [License](#license)
 * [SMSLink official API documentation](#smslink-official-api-documentation)
@@ -69,6 +71,18 @@ You can get the `Connection ID` and `Connection Password` values from your [SMSL
 ## Usage
 
 When the installation is done you can easily start consuming the SMSLink's API by using the available methods. All methods will return a JSON formatted data. Just inject the dependency in your controller's methods.
+
+### Use the facade
+
+You can use the `Smslink` facade instead of injecting the dependency. All the methods below are available on it, except `setConfig()`:
+
+```php
+use LHDev\Smslink\Facades\Smslink;
+
+$sms = Smslink::send('0712345678', 'This is a SMS message');
+```
+
+The facade uses the current values from the config for each call. To use other credentials with `setConfig()`, inject `LHDev\Smslink\Smslink` as described in the next section.
 
 ### Alter the default credentials after initialization
 
@@ -352,7 +366,48 @@ The `delivery_report()` method takes no parameters and will return a JSON format
 ```
 All the available fields are described in the [official documentation](https://www.smslink.ro/sms-gateway-raportul-de-livrare-al-sms-ului-transmis-prin-sms-gateway.html)
 
-## Testing
+## Test your application
+
+Call `Smslink::fake()` in a test to record the messages instead of sending them. It doesn't need any credentials, and it also replaces the injected client and the one used by the notification channel:
+
+```php
+use LHDev\Smslink\Facades\Smslink;
+
+public function test_the_customer_gets_a_message(): void
+{
+    Smslink::fake();
+
+    $this->post('/orders/1/ship');
+
+    Smslink::assertSent('0712345678', 'Your order is on its way');
+}
+```
+
+These assertions are available:
+
+| Assertion | Passes when |
+|---|---|
+| `assertSent($to, $message = null)` | a message was sent to the number, with that exact text if you provide it |
+| `assertNotSent($to, $message = null)` | no such message was sent |
+| `assertSentCount($count)` | that number of messages was sent |
+| `assertNothingSent()` | no message was sent |
+| `assertBulkSent($callback = null)` | a package was sent with `bulk()` |
+
+The messages in a bulk package are also counted and matched one by one. For more control, use a callback:
+
+```php
+Smslink::assertSent(fn($to, $message, $options) => str_contains($message, 'order'));
+
+Smslink::assertBulkSent(fn($package, $options) => count($package) === 2);
+```
+
+To test how your application handles an error, use `failWith()` with an SMSLink error code:
+
+```php
+Smslink::fake()->failWith(8, 'Credit is not available!');
+```
+
+## Run the tests of the package
 
 ```bash
 composer install
