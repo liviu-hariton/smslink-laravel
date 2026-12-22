@@ -2,6 +2,8 @@
 
 namespace LHDev\Smslink;
 
+use Illuminate\Notifications\ChannelManager;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\ServiceProvider;
 
 class SmslinkServiceProvider extends ServiceProvider
@@ -24,6 +26,10 @@ class SmslinkServiceProvider extends ServiceProvider
             ];
 
             return new Smslink($config_data);
+        });
+
+        Notification::resolved(function(ChannelManager $channels) {
+            $channels->extend('smslink', fn($app) => $app->make(SmslinkChannel::class));
         });
     }
 }

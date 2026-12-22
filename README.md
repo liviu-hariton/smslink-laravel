@@ -12,6 +12,7 @@ Integration with SMSLink offers the ability to perform the following actions:
 
 * send a single SMS message
 * send SMS messages in bulk
+* send Laravel notifications by SMS
 * get the balance of the account
 
 ## Table Of Content
@@ -21,6 +22,7 @@ Integration with SMSLink offers the ability to perform the following actions:
   * [Alter the default credentials after initialization](#alter-the-default-credentials-after-initialization)
   * [Send a single SMS message](#send-a-single-sms-message)
   * [Send messages in bulk](#send-messages-in-bulk)
+  * [Send a notification](#send-a-notification)
   * [Check the current balance](#check-the-current-balance)
   * [Errors](#errors)
   * [Get the delivery report](#get-the-delivery-report)
@@ -216,6 +218,56 @@ The `id` is the one that you provided and `remote_id` is the one assigned by SMS
 | `3` | success |
 | `4` | internal error or blacklisted number |
 | `5` | insufficient credit |
+
+### Send a notification
+
+The package registers a `smslink` channel for [Laravel notifications](https://laravel.com/docs/notifications). Add it to the `via()` method and return the text of the message from `toSmslink()`:
+
+```php
+<?php
+
+namespace App\Notifications;
+
+use Illuminate\Notifications\Notification;
+use LHDev\Smslink\SmslinkMessage;
+
+class OrderShipped extends Notification
+{
+    public function via(object $notifiable): array
+    {
+        return ['smslink'];
+    }
+
+    public function toSmslink(object $notifiable): SmslinkMessage|string
+    {
+        return (new SmslinkMessage)
+            ->content('Your order is on its way')
+            ->sender('YourSender') // optional
+            ->schedule(now()->addHour()); // optional
+    }
+}
+```
+
+You can return a simple string when you don't need any options. `SmslinkMessage` also has a `test()` method, which simulates the request, and an `options()` method for any other option in the [official documentation](https://www.smslink.ro/sms-gateway-parametrii-transmisi-catre-sms-gateway-http.html).
+
+Then tell Laravel which phone number to use, in your `User` model or any other notifiable:
+
+```php
+public function routeNotificationForSmslink($notification): ?string
+{
+    return $this->phone;
+}
+```
+
+Nothing is sent when the phone number is empty. Send the notification as usual, or to a number that doesn't belong to a user:
+
+```php
+$user->notify(new OrderShipped);
+
+Notification::route('smslink', '0712345678')->notify(new OrderShipped);
+```
+
+When SMSLink returns an error, the channel throws a `LHDev\Smslink\Exceptions\CouldNotSendNotification` exception, with the SMSLink error code as the exception code. To store the ID of the message, for example to match it with the delivery report, listen for the `Illuminate\Notifications\Events\NotificationSent` event and read `$event->response['variables'][0]`.
 
 ### Check the current balance
 
