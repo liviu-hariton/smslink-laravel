@@ -180,7 +180,7 @@ class Smslink
      * @param string $phone_number
      * @return string
      */
-    private function preparePhoneNumber(string $phone_number): string
+    protected function preparePhoneNumber(string $phone_number): string
     {
         return preg_replace("/[^0-9]/", "", str_replace("+", "00", $phone_number));
     }
