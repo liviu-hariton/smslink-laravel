@@ -1,7 +1,7 @@
 # SMSLink Laravel package
 
 [![Latest Version on Packagist](https://img.shields.io/packagist/v/liviu-hariton/smslink-laravel.svg?style=flat-square)](https://packagist.org/packages/liviu-hariton/smslink-laravel)
-<a href="https://github.com/laravel"><img src="https://img.shields.io/badge/Laravel-11-f4645f.svg" /></a>
+<a href="https://github.com/laravel"><img src="https://img.shields.io/badge/Laravel-11%2B-f4645f.svg" /></a>
 [![Total Downloads](https://img.shields.io/packagist/dt/liviu-hariton/smslink-laravel.svg?style=flat-square)](https://packagist.org/packages/liviu-hariton/smslink-laravel)
 <a href="https://github.com/liviu-hariton/smslink-laravel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" /></a>
 
@@ -14,6 +14,9 @@ Integration with SMSLink offers the ability to perform the following actions:
 * send SMS messages in bulk
 * send Laravel notifications by SMS
 * get the balance of the account
+* read the delivery reports
+
+It also includes a facade, and a fake for testing your application without sending any messages.
 
 ## Table Of Content
 * [Requirements](#requirements)
@@ -65,12 +68,12 @@ Edit your `.env` file and add the following to it:
 ```text
 SMSLINK_CONNECTION_ID=
 SMSLINK_CONNECTION_PASSWORD=
-````
+```
 You can get the `Connection ID` and `Connection Password` values from your [SMSLink connections manager section](https://www.smslink.ro/sms/gateway/setup.php)
 
 ## Usage
 
-When the installation is done you can easily start consuming the SMSLink's API by using the available methods. All methods will return a JSON formatted data. Just inject the dependency in your controller's methods.
+When the installation is done you can easily start consuming the SMSLink's API by using the available methods. All methods will return a JSON formatted data. Just inject the dependency in your controller's methods, or use the facade.
 
 ### Use the facade
 
@@ -109,6 +112,8 @@ class YourController extends Controller
 }
 ```
 
+The credentials are used only by that `$smslink` instance. The facade and the notification channel always use the ones from the config.
+
 ### Send a single SMS message
 
 ```php
@@ -128,7 +133,7 @@ class YourController extends Controller
 ```
 
 The `send()` method takes the following parameters:
-* the phone number of the recipient
+* the phone number of the recipient, such as `0712345678`, `+40712345678` or `0040712345678`
 * the message to be sent
 * an optional array of options
   * all the available options are described in the [official documentation](https://www.smslink.ro/sms-gateway-parametrii-transmisi-catre-sms-gateway-http.html)
@@ -193,19 +198,19 @@ class YourController extends Controller
         $sms = $smslink->bulk($package);
     }
 }
-````
+```
 
 The `bulk()` method takes the following parameters:
-* an array of packages
-  * each package must contain the following keys:
-    * `id` - the ID of the package
+* an array of messages
+  * each message must contain the following keys:
+    * `id` - your own numeric ID for the message, used to match its result in the response
     * `to` - the phone number of the recipient
     * `message` - the message to be sent
 * an optional array of options
   * all the available options are described in the [official documentation](https://www.smslink.ro/sms-gateway-implementarea-sms-gateway-bulk.html)
   * note that the `connection_id` and `password` parameters are already set in the config file - they are not required in the options array
 
-Each message in the package can also contain these optional keys:
+Each message can also contain these optional keys:
 * `sender` - the sender ID; defaults to `numeric`
 * `schedule` - the UNIX timestamp at which to send the message; defaults to `0` (send now)
 
@@ -276,12 +281,16 @@ public function routeNotificationForSmslink($notification): ?string
 Nothing is sent when the phone number is empty. Send the notification as usual, or to a number that doesn't belong to a user:
 
 ```php
+use Illuminate\Support\Facades\Notification;
+
 $user->notify(new OrderShipped);
 
 Notification::route('smslink', '0712345678')->notify(new OrderShipped);
 ```
 
 When SMSLink returns an error, the channel throws a `LHDev\Smslink\Exceptions\CouldNotSendNotification` exception, with the SMSLink error code as the exception code. To store the ID of the message, for example to match it with the delivery report, listen for the `Illuminate\Notifications\Events\NotificationSent` event and read `$event->response['variables'][0]`.
+
+If a queued notification has more than one try, Laravel sends it again after an exception. When SMSLink accepted the message but its response was lost or unreadable, the recipient can get the message twice.
 
 ### Check the current balance
 
@@ -315,6 +324,7 @@ The `credit()` method takes no parameters and will return a JSON formatted respo
   ]
 }
 ```
+
 ### Errors
 
 When SMSLink rejects a request, the `type` is `ERROR` and the `id` is the [SMSLink error code](https://www.smslink.ro/sms-gateway-raspunsurile-de-eroare-posibile-ale-sms-gateway-http.html). When the response cannot be read, such as an HTML error page, the `type` is `ERROR` and the `id` is `0`:
@@ -330,7 +340,11 @@ When SMSLink rejects a request, the `type` is `ERROR` and the `id` is the [SMSLi
 }
 ```
 
+Be careful when you log these responses: the SMSLink message for error `7` can contain your connection password. The exception thrown by the notification channel doesn't include it.
+
 ### Get the delivery report
+
+SMSLink sends the delivery reports to a URL that you set in your SMSLink account. Create a route for it in your application and, if SMSLink uses POST, exclude the route from the CSRF protection. The SMSLink documentation doesn't describe a way to verify who sent a report, so use a URL that is hard to guess.
 
 With this method, you can parse the delivery report received from the SmsLink API via a POST or a GET request
 
@@ -364,7 +378,7 @@ The `delivery_report()` method takes no parameters and will return a JSON format
   "message_count":"1"
 }
 ```
-All the available fields are described in the [official documentation](https://www.smslink.ro/sms-gateway-raportul-de-livrare-al-sms-ului-transmis-prin-sms-gateway.html)
+The `message_id` is the first value in the `variables` returned by `send()`, and the `status` is `1` when the message was delivered or `0` when it was not. All the available fields are described in the [official documentation](https://www.smslink.ro/sms-gateway-raportul-de-livrare-al-sms-ului-transmis-prin-sms-gateway.html)
 
 ## Test your application
 
@@ -383,6 +397,8 @@ public function test_the_customer_gets_a_message(): void
 }
 ```
 
+Call it before your application creates the client, as an existing instance is not replaced.
+
 These assertions are available:
 
 | Assertion | Passes when |
@@ -392,6 +408,8 @@ These assertions are available:
 | `assertSentCount($count)` | that number of messages was sent |
 | `assertNothingSent()` | no message was sent |
 | `assertBulkSent($callback = null)` | a package was sent with `bulk()` |
+
+The `+` and `00` prefixes match each other, but a national number doesn't match its international form: `+40712345678` is the same as `0040712345678`, but not as `0712345678`.
 
 The messages in a bulk package are also counted and matched one by one. For more control, use a callback:
 
@@ -421,7 +439,7 @@ You can uninstall the **SMSLink Laravel package** via Composer. Run the followin
 ```bash
 composer remove liviu-hariton/smslink-laravel
 ```
-Also, make sure to remove the following files created by the package in your Laravel root directory:
+Also, if you published the config file, remove it from your Laravel root directory:
 * `/config/smslink.php`
 
 Update your `.env` file and remove the following lines:
