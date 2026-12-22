@@ -3,7 +3,7 @@
 [![Latest Version on Packagist](https://img.shields.io/packagist/v/liviu-hariton/smslink-laravel.svg?style=flat-square)](https://packagist.org/packages/liviu-hariton/smslink-laravel)
 <a href="https://github.com/laravel"><img src="https://img.shields.io/badge/Laravel-11-f4645f.svg" /></a>
 [![Total Downloads](https://img.shields.io/packagist/dt/liviu-hariton/smslink-laravel.svg?style=flat-square)](https://packagist.org/packages/liviu-hariton/smslink-laravel)
-<a href="https://github.com/liviu-hariton/smslink-laravel/blob/main/LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-blue" /></a>
+<a href="https://github.com/liviu-hariton/smslink-laravel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" /></a>
 
 A Laravel PHP package that provides convenient access to the [SMSLink](https://www.smslink.ro) API.
 
@@ -22,7 +22,9 @@ Integration with SMSLink offers the ability to perform the following actions:
   * [Send a single SMS message](#send-a-single-sms-message)
   * [Send messages in bulk](#send-messages-in-bulk)
   * [Check the current balance](#check-the-current-balance)
+  * [Errors](#errors)
   * [Get the delivery report](#get-the-delivery-report)
+* [Testing](#testing)
 * [Uninstallation](#uninstallation)
 * [License](#license)
 * [SMSLink official API documentation](#smslink-official-api-documentation)
@@ -41,7 +43,7 @@ composer require liviu-hariton/smslink-laravel
 ```
 Laravel will automatically register the package.
 
-Publish the config file of this package with this command
+Optionally, publish the config file of this package with this command
 
 ```bash
 php artisan vendor:publish --tag=smslink_config
@@ -86,7 +88,7 @@ class YourController extends Controller
             'connection_password' => 'your_connection_password',
         ]);
         
-        $sms = $smslink->send('0712345678', 'This is a SMS message', $options);
+        $sms = $smslink->send('0712345678', 'This is a SMS message');
     }
 }
 ```
@@ -104,17 +106,32 @@ class YourController extends Controller
 {
     public function yourMethod(Smslink $smslink)
     {
-        $sms = $smslink->send('0712345678', 'This is a SMS message', $options);
+        $sms = $smslink->send('0712345678', 'This is a SMS message');
     }
 }
 ```
 
-The `send()` method takes two parameters:
+The `send()` method takes the following parameters:
 * the phone number of the recipient
 * the message to be sent
 * an optional array of options
   * all the available options are described in the [official documentation](https://www.smslink.ro/sms-gateway-parametrii-transmisi-catre-sms-gateway-http.html)
   * note that the `connection_id` and `password` parameters are already set in the config file - they are not required in the options array
+
+The most common options are:
+
+| Option | Description |
+|---|---|
+| `sender` | the sender ID, which must be activated in your SMSLink account; defaults to `numeric` |
+| `timestamp` | the UNIX timestamp at which to send the message, at least one minute in the future |
+| `test` | set it to `1` to simulate the request, without sending the message or using credit |
+
+```php
+$sms = $smslink->send('0712345678', 'This is a SMS message', [
+    'timestamp' => now()->addHour()->timestamp,
+    'test' => 1,
+]);
+```
 
 The method will return a JSON formatted response with the following structure:
 
@@ -157,12 +174,12 @@ class YourController extends Controller
             ]
         ];
         
-        $sms = $smslink->bulk($package, $options);
+        $sms = $smslink->bulk($package);
     }
 }
 ````
 
-The `bulk()` method takes two parameters:
+The `bulk()` method takes the following parameters:
 * an array of packages
   * each package must contain the following keys:
     * `id` - the ID of the package
@@ -171,6 +188,34 @@ The `bulk()` method takes two parameters:
 * an optional array of options
   * all the available options are described in the [official documentation](https://www.smslink.ro/sms-gateway-implementarea-sms-gateway-bulk.html)
   * note that the `connection_id` and `password` parameters are already set in the config file - they are not required in the options array
+
+Each message in the package can also contain these optional keys:
+* `sender` - the sender ID; defaults to `numeric`
+* `schedule` - the UNIX timestamp at which to send the message; defaults to `0` (send now)
+
+The response has the same structure as the one for a single message, where `variables` contains the ID of the package. It also contains a `messages` list with the result of each message:
+
+```json
+{
+  "messages":[
+    {
+      "id":"1",
+      "remote_id":"1001",
+      "status":"3"
+    }
+  ]
+}
+```
+
+The `id` is the one that you provided and `remote_id` is the one assigned by SMSLink. The `status` values are:
+
+| Status | Meaning |
+|---|---|
+| `1` | sender failed |
+| `2` | number failed |
+| `3` | success |
+| `4` | internal error or blacklisted number |
+| `5` | insufficient credit |
 
 ### Check the current balance
 
@@ -204,6 +249,21 @@ The `credit()` method takes no parameters and will return a JSON formatted respo
   ]
 }
 ```
+### Errors
+
+When SMSLink rejects a request, the `type` is `ERROR` and the `id` is the [SMSLink error code](https://www.smslink.ro/sms-gateway-raspunsurile-de-eroare-posibile-ale-sms-gateway-http.html). When the response cannot be read, such as an HTML error page, the `type` is `ERROR` and the `id` is `0`:
+
+```json
+{
+  "type":"ERROR",
+  "id":"0",
+  "message":"Unexpected HTTP code 502",
+  "variables":[
+    ""
+  ]
+}
+```
+
 ### Get the delivery report
 
 With this method, you can parse the delivery report received from the SmsLink API via a POST or a GET request
@@ -240,6 +300,13 @@ The `delivery_report()` method takes no parameters and will return a JSON format
 ```
 All the available fields are described in the [official documentation](https://www.smslink.ro/sms-gateway-raportul-de-livrare-al-sms-ului-transmis-prin-sms-gateway.html)
 
+## Testing
+
+```bash
+composer install
+composer test
+```
+
 ## Uninstallation
 
 You can uninstall the **SMSLink Laravel package** via Composer. Run the following command in your terminal:
@@ -258,7 +325,7 @@ SMSLINK_CONNECTION_PASSWORD=
 ```
 
 ## License
-This library is licensed under the MIT License. See the [LICENSE.md](LICENSE.md) file for details.
+This library is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
 
 ## SMSLink official API documentation
 * The official documentation is available on [smslink.ro](https://www.smslink.ro/sms-gateway-documentatie-sms-gateway.html)

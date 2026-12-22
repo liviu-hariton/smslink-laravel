@@ -2,11 +2,10 @@
 
 namespace LHDev\Smslink;
 
-use Illuminate\Support\Facades\Storage;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use LHDev\Smslink\Exceptions\InvalidConfigException;
-
-use Illuminate\Support\Facades\Http;
 
 class Smslink
 {
@@ -68,45 +67,63 @@ class Smslink
     }
 
     /**
-     * Set the endpoint
+     * Send a request to the single message endpoint
      *
-     * @param $bulk
-     * @return string
+     * The `timestamp` parameter schedules the message on this endpoint, so it is only sent when the caller asks for it.
+     *
+     * @param array $request_params
+     * @return false|string
      */
-    private function setEndpoint($bulk = false): string
+    private function connect(array $request_params): false|string
     {
-        return $bulk ? self::_ENDPOINT_BULK : self::_ENDPOINT_SINGLE;
+        $response = Http::asForm()->post(self::_ENDPOINT_SINGLE, $this->credentials() + $request_params);
+
+        return $this->handleResponse($response);
     }
 
     /**
-     * Connect to the SmsLink API and send the request
+     * Upload a package of messages to the bulk endpoint
      *
-     * @param $request_params
-     * @param $method
+     * @param string $contents
+     * @param array $request_params
      * @return false|string
      */
-    private function connect($request_params, $method = 'GET'): false|string
+    private function connectBulk(string $contents, array $request_params): false|string
     {
-        $parameters = [
+        $response = Http::attach('Package', $contents, 'smslink_bulk_'.Str::uuid())
+            ->post(self::_ENDPOINT_BULK.'?timestamp='.date("U"), $this->credentials() + $request_params);
+
+        return $this->handleResponse($response);
+    }
+
+    /**
+     * Get the credentials, as named by the SmsLink API
+     *
+     * @return array
+     */
+    private function credentials(): array
+    {
+        return [
             'connection_id' => $this->connection_id,
-            'password' => $this->connection_password
-        ] + $request_params;
+            'password' => $this->connection_password,
+        ];
+    }
 
-        $endpoint = $this->setEndpoint(isset($parameters['bulk'])).'?timestamp='.date("U");
+    /**
+     * Check the HTTP status and parse the response body
+     *
+     * @param Response $response
+     * @return false|string
+     */
+    private function handleResponse(Response $response): false|string
+    {
+        $body = $response->body();
 
-        if($method == 'GET') {
-            $response = Http::get($endpoint, $parameters);
+        if(!$response->successful() && !str_starts_with(trim($body), 'ERROR;')) {
+            $body = 'ERROR;0;Unexpected HTTP code '.$response->status();
         }
 
-        if($method == 'POST') {
-            $response = Http::attach(
-                'attachment',
-                file_get_contents($parameters['Package']),
-                basename($parameters['Package']),
-            )->post($endpoint, $parameters);
-        }
-
-        return $this->parseResponse($response->body());
+        return $this->parseResponse($body);
     }
 
     /**
@@ -117,14 +134,44 @@ class Smslink
      */
     public function parseResponse($response): false|string
     {
-        $response_parts = explode(';', $response);
+        $response_parts = explode(';', trim($response));
 
-        return json_encode([
+        if(count($response_parts) < 3 || !in_array($response_parts[0], ['MESSAGE', 'ERROR'], true)) {
+            $response_parts = ['ERROR', '0', 'Unexpected response format'];
+        }
+
+        $parsed = [
             'type' => $response_parts[0],
             'id' => $response_parts[1],
             'message' => $response_parts[2],
             'variables' => explode(',', $response_parts[3] ?? ''),
-        ]);
+        ];
+
+        // Only the bulk endpoint returns a fifth field, with the status of each message
+        if(!empty($response_parts[4])) {
+            $parsed['messages'] = $this->parseBulkMessages($response_parts[4]);
+        }
+
+        return json_encode($parsed);
+    }
+
+    /**
+     * Parse the `localId:remoteId:status` list returned by the bulk endpoint
+     *
+     * @param string $messages
+     * @return array
+     */
+    private function parseBulkMessages(string $messages): array
+    {
+        return array_map(function(string $message) {
+            $message_parts = explode(':', $message);
+
+            return [
+                'id' => $message_parts[0],
+                'remote_id' => $message_parts[1] ?? '',
+                'status' => $message_parts[2] ?? '',
+            ];
+        }, explode(',', $messages));
     }
 
     /**
@@ -147,10 +194,21 @@ class Smslink
     private function prepareMessage(string $message): string
     {
         return str_replace(
-            ["\r\n", "\n", ";", "\t", "\r"],
-            ["\n", "%0A", "%3B", "", ""],
+            ["\r\n", "\t", "\r"],
+            ["\n", "", ""],
             trim($message)
         );
+    }
+
+    /**
+     * Prepare the message for a bulk package, where `;` and new lines separate the fields and the rows
+     *
+     * @param string $message
+     * @return string
+     */
+    private function prepareBulkMessage(string $message): string
+    {
+        return str_replace(["\n", ";"], ["%0A", "%3B"], $this->prepareMessage($message));
     }
 
     /**
@@ -178,51 +236,37 @@ class Smslink
      * @param array $options
      * @return false|string
      */
-    public function bulk($package, $options): false|string
+    public function bulk($package, $options = []): false|string
     {
-        $payload = [];
+        $rows = [];
 
         foreach($package as $message) {
-            $payload[] = implode(";", [
-                "localMessageId" => $message['id'],
-                "receiverNumber" => $this->preparePhoneNumber($message['to']),
-                "messageText" => $this->prepareMessage($message['message']),
-                "senderId" => $message['sender'] ?? 'numeric',
-                "timestampProgrammed" => $message['schedule'] ?? 0
+            // The API reads the fields by position, so the order matters
+            $rows[] = implode(";", [
+                $message['id'],
+                $this->preparePhoneNumber($message['to']),
+                $message['sender'] ?? 'numeric',
+                $this->prepareBulkMessage($message['message']),
+                $message['schedule'] ?? 0,
             ]);
         }
 
-        $package_file = [
-            "contentPlain" => implode("\r\n", $payload),
-            "contentCompressed" => implode("\r\n", $payload)
-        ];
+        $contents = implode("\r\n", $rows);
 
-        $package_validation = [
-            "hashMD5" => [
-                "contentPlain" => md5(implode("\r\n", $payload)),
-                "contentCompressed" => md5(implode("\r\n", $payload))
-            ]
-        ];
-
-        $package_filename = 'smslink_bulk_'.Str::uuid();
-
-        Storage::put($package_filename, $package_file['contentCompressed']);
-
+        // The package is not compressed, so the plain and the compressed values are the same
         $params = [
-            'bulk' => true,
             'Compression' => 0,
-            "MD5Plain" => $package_validation["hashMD5"]["contentPlain"],
-            "MD5Compressed" => $package_validation["hashMD5"]["contentCompressed"],
-            "SizePlain" => strlen($package_file["contentPlain"]),
-            "SizeCompressed" => strlen($package_file["contentCompressed"]),
-            "Timestamp" => date("U"),
-            "Buffering" => 1,
-            "Version" => $this->client_version,
-            "Receivers" => sizeof($package),
-            "Package" => Storage::path($package_filename)
+            'MD5Plain' => md5($contents),
+            'MD5Compressed' => md5($contents),
+            'SizePlain' => strlen($contents),
+            'SizeCompressed' => strlen($contents),
+            'Timestamp' => date("U"),
+            'Buffering' => 1,
+            'Version' => $this->client_version,
+            'Receivers' => count($package),
         ] + $options;
 
-        return $this->connect($params, 'POST');
+        return $this->connectBulk($contents, $params);
     }
 
     /**

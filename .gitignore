@@ -1,4 +1,6 @@
 /vendor/
+composer.lock
+.phpunit.cache/
 node_modules/
 npm-debug.log
 yarn-error.log

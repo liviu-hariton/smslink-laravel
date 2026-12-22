@@ -15,6 +15,8 @@ class SmslinkServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        $this->mergeConfigFrom(__DIR__.'/../config/smslink.php', 'smslink');
+
         $this->app->bind(Smslink::class, function() {
             $config_data = [
                 'connection_id' => config('smslink.connection_id'),
